@@ -45,7 +45,7 @@ of that GPU memory on a prefix any worker could reuse.</strong></p>
 23 billion for each token. That helps it move quickly once the
 conversation history is cached. The GB300 submission used 4-bit model
 weights (NVFP4) and distributed the model’s experts across 16 decode
-GPUs. Each GPU needed only <strong>32.76 GiB</strong> for its share of
+GPUs. Each decode GPU needed only <strong>32.76 GiB</strong> for its share of
 the model. <a
 href="https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash">MiniMax model
 card</a></p>
@@ -84,13 +84,7 @@ capacity.</p>
 <p><a href="/optimize-vllm/assets/media/rId30.png"><img src="/optimize-vllm/assets/media/rId30.png"
 
 alt="The dashed pool boundary expands to include an HBM slot. A third distinct block becomes accessible to the next worker." /></a></p>
-<p>I used Mooncake’s <code>mount_external_segment</code> to register a
-slice of memory on each participating GPU. That made it part of the same
-shared pool as host memory. Now suppose the next message lands on a
-prefill GPU that has never seen this session. It asks Mooncake for the
-saved prefix. Even if the block lives on a GPU that’s busy generating
-replies, the requesting GPU can read it directly over the network using
-RDMA. The GPU holding the block only has to provide the storage. <a
+<p>I used Mooncake’s <code>mount_external_segment</code> to register spare HBM on both the prefill and decode GPUs. Mooncake managed those GPU buffers and host DRAM as one shared KV pool. When a session returned to a different prefill worker, that worker could retrieve its cached blocks over RDMA from either a remote prefill GPU or a decode GPU. <a
 href="https://github.com/SemiAnalysisAI/InferenceX/pull/5153">Implementation
 and recipe</a></p>
 <p>At 950 concurrent sessions, 16 prefill GPUs contributed <strong>140
