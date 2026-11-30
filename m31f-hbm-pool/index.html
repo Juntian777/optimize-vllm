@@ -2,14 +2,7 @@
 id="minimax-m3.1-flash-in-vllm-how-hbm-kv-pooling-helped-deliver-2.14-throughput">MiniMax
 M3.1 Flash in vLLM: How HBM KV Pooling Helped Deliver 2.14×
 Throughput</h1>
-<p><em>While tuning MiniMax M3.1 Flash on NVIDIA GB300 NVL72, I pooled
-spare memory from the prefill and decode GPUs. That gave Mooncake 1.66×
-the shared KV cache capacity. Even at 1.48× as many sessions per GPU,
-vLLM needed to process 49% fewer tokens per 1,000 prompt tokens
-received. With more conversation history surviving between turns, we had
-room to tune the rest of the serving stack at higher concurrency. The
-final AgentX submission delivered 2.14× as many tokens per dollar at the
-same per-user generation speed (262 tokens/s, P90).</em></p>
+<p><em>At 400 sessions, vLLM reused 92.4% of the incoming prompt tokens. At 950 sessions, the submission with HBM pooling reused 96.1%. That left <strong>39 tokens to process per 1,000, down from 76</strong>. My change was to give Mooncake a slice of memory on both the prefill and decode GPUs. Here’s how I split that memory, and how much more history the shared cache could hold.</em></p>
 <p>On the next turn of a coding session, most of the input is often
 identical to the conversation the model just processed. Only the latest
 message is new. Whether the GPU needs to process that history again
@@ -22,16 +15,15 @@ remaining tokens. This is a prefix cache hit.</p>
 <p><a href="/optimize-vllm/assets/media/rId20.png"><img src="/optimize-vllm/assets/media/rId20.png"
 
 alt="The same session returns a little later. Six matching blocks illustrate a cached prefix, followed by two new blocks to process." /></a></p>
-<p>I ran into this while tuning MiniMax M3.1 Flash for AgentX,
+<p>I ran into this while tuning MiniMax M3.1 Flash for <a href="https://inferencex.semianalysis.com/about">AgentX</a>,
 SemiAnalysis’s benchmark for multi-turn coding sessions. For this
 benchmark, vLLM used separate groups of NVIDIA GB300 GPUs to process
 incoming prompts (<strong>prefill</strong>) and generate output tokens
 (<strong>decode</strong>). When the cache held the conversation history,
 MiniMax M3.1 Flash could process the new tokens so quickly that the
 prefill GPUs often ran out of work. My first instinct was to run more
-sessions at once. <a
-href="https://inferencex.semianalysis.com/about">AgentX workload</a></p>
-<p>At 400 sessions, AgentX reported an overall prefix cache hit rate of 92.4%. For every 1,000 incoming prompt tokens, the prefill GPUs still had to process about 76. I wanted to run more sessions while keeping more of their history in the shared cache. <a href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">AgentX results</a></p>
+sessions at once.</p>
+<p>At 400 sessions, <a href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">AgentX</a> reported an overall prefix cache hit rate of 92.4%. For every 1,000 incoming prompt tokens, the prefill GPUs still had to process about 76. I wanted to run more sessions while keeping more of their history in the shared cache.</p>
 <p>What finally got my attention was where those histories lived. Each
 GPU has its own high-bandwidth memory (HBM). vLLM stores the saved
 calculations for a group of tokens together in a KV block. vLLM could
@@ -41,82 +33,25 @@ the next turn went to a different worker, the first GPU was still
 holding a copy it might never read again. <strong>I wanted to spend some
 of that GPU memory on a prefix any worker could reuse.</strong></p>
 <h2 id="where-the-memory-came-from">Where the memory came from</h2>
-<p>MiniMax M3.1 Flash has about 428 billion parameters, but it uses only
-23 billion for each token. That helps it move quickly once the
-conversation history is cached. The GB300 submission used 4-bit model
-weights (NVFP4) and distributed the model’s experts across 16 decode
-GPUs. Each decode GPU needed only <strong>32.76 GiB</strong> for its share of
-the model. <a
-href="https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash">MiniMax model
-card</a></p>
-<p>GB300 NVL72 has higher peak FP4 compute per GPU than HGX B300, but
-the GB300 benchmark configuration allocated less host memory to the
-shared KV cache. On GB300, Mooncake had about <strong>189 GiB of host
-memory (DRAM) per GPU</strong>. The HGX B300 configuration allocated
-about <strong>349 GiB</strong> per GPU. To keep the fast GB300 prefill
-GPUs busy, I wanted more sessions in flight. But I had only about half
-as much shared host memory per GPU to keep their histories. So I looked
-at GPU memory. Each GB300 decode GPU still had roughly <strong>238 GiB
-of its own memory free</strong> after loading the model. We kept about
-117 GiB for active conversations, gave 111 GiB to Mooncake and left
-about 10 GiB for the software running the model. The GPUs handling
-incoming prompts had room to spare, too. <a
-href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/44688950638/artifacts/14682868031">GB300
-worker logs</a> · <a
-href="https://github.com/SemiAnalysisAI/InferenceX/pull/4826">B300
-recipe</a> · <a
-href="https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-ultra-datasheet">NVIDIA
-hardware specs</a></p>
+<p><a href="https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash">MiniMax M3.1 Flash</a> has 428 billion parameters, with 23 billion active per token. We stored the weights in NVFP4 and distributed the experts across 16 decode GPUs. Each decode GPU used <strong>32.76 GiB</strong> for its share of the weights.</p>
+<p>GB300 NVL72 has <a href="https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-ultra-datasheet">higher peak FP4 compute per GPU</a> than HGX B300. The host memory budget went the other way: Mooncake had about <strong>189 GiB per GPU</strong> on GB300, compared with <strong>349 GiB</strong> in the <a href="https://github.com/SemiAnalysisAI/InferenceX/pull/4826">B300 configuration</a>. To keep the prefill GPUs busy I wanted more sessions, but each session added another conversation to keep between turns.</p>
 <h2 id="when-a-shared-kv-block-is-worth-more-than-a-local-copy">When a
 shared KV block is worth more than a local copy</h2>
-<p>Keeping a block in local HBM avoids a transfer from host memory if
-the next turn returns to the same GPU. The load balancer could route
-that turn to any prefill worker. A worker that found the block in
-Mooncake could overlap the transfer with computation on other requests.
-If neither its local cache nor Mooncake held the block, it had to
-recompute the prefix.</p>
-<p>The figure shows the allocation decision. On the left, local HBM and
-shared DRAM hold the same block (the circle). On the right, Mooncake
-uses the HBM slot for a distinct block (the diamond), so a different
-prefill worker can retrieve any of three blocks. I kept local KV space
-for active requests and applied this change to the remaining
-capacity.</p>
+<p>A local HBM copy saves a transfer when the same prefill GPU gets the next turn. Our load balancer could send that turn to another GPU. If Mooncake still held the prefix, the new worker could fetch it while processing another request. If both caches missed, it had to process the old tokens again.</p>
+<p>Look at the circle on the left: two slots hold the same KV block. On the right, I’ve used the HBM slot for a different block. The next worker can now retrieve the circle, triangle <em>and</em> diamond.</p>
 <p><a href="/optimize-vllm/assets/media/rId30.png"><img src="/optimize-vllm/assets/media/rId30.png"
 
 alt="The dashed pool boundary expands to include an HBM slot. A third distinct block becomes accessible to the next worker." /></a></p>
-<p>I used Mooncake’s <code>mount_external_segment</code> to register spare HBM on both the prefill and decode GPUs. Mooncake managed those GPU buffers and host DRAM as one shared KV pool. When a session returned to a different prefill worker, that worker could retrieve its cached blocks over RDMA from either a remote prefill GPU or a decode GPU. <a
-href="https://github.com/SemiAnalysisAI/InferenceX/pull/5153">Implementation
-and recipe</a></p>
-<p>At 950 concurrent sessions, 16 prefill GPUs contributed <strong>140
-GiB each</strong>, and 16 decode GPUs contributed <strong>111 GiB
-each</strong>. Together that added <strong>3.92 TiB</strong> to the
-<strong>5.90 TiB</strong> we already had in host memory. Mooncake could
-now hold <strong>1.66× as much conversation history</strong> on the same
-hardware.</p>
-<h2 id="more-sessions-per-gpu-about-half-as-many-tokens-to-process">More
-sessions per GPU, about half as many tokens to process</h2>
-<p>The previous GB300 submission served 400 sessions on 20 GPUs. With
-the HBM pool, the new run served 950 on 32 GPUs. That’s <strong>1.48× as
-many sessions per GPU</strong>. For every 1,000 incoming prompt tokens,
-the GPUs had to process 76 in the previous run and 39 in the current
-run. That’s <strong>49% fewer prompt tokens to compute</strong> for the
-same amount of incoming text. These counts follow from the AgentX prefix
-cache hit rates of 92.4% and 96.1%. <a
-href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">AgentX
-results</a></p>
+<p>I used <code>mount_external_segment</code> to register HBM from both GPU groups with Mooncake. A prefill worker could then read a shared block over RDMA whether it lived in host DRAM, on another prefill GPU, or on a decode GPU.</p><h2>How I split local and shared memory</h2><p><strong>Prefill.</strong> In the <a href="https://github.com/SemiAnalysisAI/InferenceX/blob/922e6a5781c19070ad5266888c2e53906ba2134d/inferencex-e2e/benchmarks/multi_node/srt-slurm-recipes/minimaxm31flash/vllm/gb300-fp4/agentx/disagg-cu135-variants.yaml#L326">950-session configuration</a>, I set the GPU memory utilization to 0.95 and Mooncake’s segment size to <code>auto</code>. After profiling the KV budget, vLLM kept enough local blocks for one maximum-length request, plus a null block and one spare. The draft model’s private block pool kept its own allocation. Mooncake received the remaining eligible blocks. The <strong>140 GiB per prefill GPU</strong> was the result of that calculation. To reproduce it, check the segment size in the <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/44688950638/artifacts/14682868031">worker startup logs</a> after profiling.</p><p><strong>Decode.</strong> Many sessions keep live KV on the decode GPUs while they generate replies. I gave those GPUs a <a href="https://github.com/SemiAnalysisAI/InferenceX/blob/922e6a5781c19070ad5266888c2e53906ba2134d/inferencex-e2e/benchmarks/multi_node/srt-slurm-recipes/minimaxm31flash/vllm/gb300-fp4/agentx/disagg-cu135-variants.yaml#L223">fixed local budget</a> of <code>125738287104</code> bytes (117.1 GiB) and set the shared segment to 111 GiB per GPU. Against roughly 238 GiB free after loading weights, that left about 10 GiB for the runtime. These are the settings used for this run; the submission does not establish an optimal split.</p>
+<p>The 16 prefill GPUs contributed 2.19 TiB and the 16 decode GPUs contributed 1.73 TiB. Together with 5.90 TiB of host DRAM, Mooncake had <strong>9.82 TiB of shared cache, 1.66× its DRAM-only capacity</strong> on the same 32 GPUs.</p><p><strong>Eviction also changed.</strong> The <a href="https://github.com/SemiAnalysisAI/InferenceX/pull/4631">previous recipe</a> set Mooncake’s eviction high watermark to 95% and its eviction ratio to 10%. The <a href="https://github.com/SemiAnalysisAI/InferenceX/blob/922e6a5781c19070ad5266888c2e53906ba2134d/inferencex-e2e/benchmarks/multi_node/srt-slurm-recipes/minimaxm31flash/vllm/gb300-fp4/agentx/disagg-cu135-variants.yaml#L47">HBM-pool recipe</a> used 98.5% and 1%, respectively. Eviction could start closer to capacity and reclaim a smaller fraction at a time. Both settings matter when reproducing the hit rate.</p>
+<h2 id="more-sessions-per-gpu-about-half-as-many-tokens-to-process">Prefix cache hits rose from 92.4% to 96.1%</h2>
+<p>The <a href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">AgentX KV cache hit rate</a> rose by 3.7 percentage points across the two submissions. In practical terms, the GPUs processed <strong>49% fewer tokens per 1,000 received</strong>, even as sessions per GPU rose from 20 to 29.7. The previous run used six 2-GPU prefill groups and one 8-GPU decode group (20 GPUs, 400 sessions). The new run used four 4-GPU prefill groups and one 16-GPU decode group (32 GPUs, 950 sessions).</p><p>The extra <strong>3.92 TiB</strong> comes directly from pooling HBM. To measure how much of the hit-rate gain came from those bytes alone, we’d need a second 950-session run with the same GPU layout, routing, kernels and eviction settings, turning off only the HBM pool. The published comparison doesn’t include that run.</p>
 <p><a href="/optimize-vllm/assets/media/rId35.png"><img src="/optimize-vllm/assets/media/rId35.png"
 
 alt="At 1.48× as many sessions per GPU, we needed to process 49% fewer prompt tokens per 1,000 received (76 → 39)." /></a></p>
 <h2 id="tokens-per-dollar-at-matched-per-user-speed">Tokens per dollar
 at matched per-user speed</h2>
-<p>With HBM pooling and the other tuning, vLLM
-delivered <strong>2.14× as many tokens per dollar</strong> as the
-previous vLLM submission on the same GB300 NVL72 platform at <strong>262
-tokens/s/user</strong>. At around <strong>400 tokens/s/user</strong>,
-the gain grew to <strong>6.38×</strong>. Each comparison holds P90
-interactivity fixed. <a
-href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">Interactive
-chart</a></p>
+<p>With HBM pooling and the other tuning, the <a href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">GB300 submission</a> delivered <strong>2.14× as many tokens per dollar</strong> at 262 tokens/s/user and <strong>6.38×</strong> near 400 tokens/s/user. Each comparison holds P90 user speed fixed.</p>
 <p><a href="/optimize-vllm/assets/media/rId39.png"><img src="/optimize-vllm/assets/media/rId39.png"
  /></a></p>
 <h2 id="acknowledgments">Acknowledgments</h2>
