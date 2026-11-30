@@ -31,18 +31,8 @@ MiniMax M3.1 Flash could process the new tokens so quickly that the
 prefill GPUs often ran out of work. My first instinct was to run more
 sessions at once. <a
 href="https://inferencex.semianalysis.com/about">AgentX workload</a></p>
-<p>Running more sessions at once helped at first. On the same 20 GPUs,
-going from 280 to 400 sessions let us generate <strong>1.30× as many
-output tokens per second</strong> (12,700 → 16,500). <a
-href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373788652">280-session
-run</a> · <a
-href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">AgentX
-results</a></p>
-<p>As I increased concurrency, the constraint shifted to how much
-conversation history could survive between turns. While one session
-waits, other sessions add blocks to the cache. If they displace an
-earlier prefix, the next turn requires another prefill pass over that
-history. Beyond that point, adding sessions can reduce throughput.</p>
+<p>On the same 20 GB300 GPUs, output throughput rose from 12,730 tokens/s at 280 sessions to 14,412 at 320. That first increase of 40 sessions added 1,682 tokens/s. Going from 360 to 400 sessions raised throughput from 15,513 to 16,518 tokens/s. The last 40 sessions added just 1,005 tokens/s, about 40% less than the first 40. <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373788652">280 sessions</a> · <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373789080">320 sessions</a> · <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373788989">360 sessions</a> · <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373789201">400 sessions</a></p>
+<p>The worker logs gave me a clue about where to look next. From 280 to 400 sessions, the share of prompt tokens found in the local GPU cache fell from 74.3% to 56.7%. A different prefill worker could still fetch a block from Mooncake if the shared pool held a copy. I wanted more of those blocks to survive until the next turn.</p>
 <p>What finally got my attention was where those histories lived. Each
 GPU has its own high-bandwidth memory (HBM). vLLM stores the saved
 calculations for a group of tokens together in a KV block. vLLM could
