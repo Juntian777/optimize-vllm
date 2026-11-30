@@ -31,7 +31,7 @@ MiniMax M3.1 Flash could process the new tokens so quickly that the
 prefill GPUs often ran out of work. My first instinct was to run more
 sessions at once. <a
 href="https://inferencex.semianalysis.com/about">AgentX workload</a></p>
-<p>On the same 20 GB300 GPUs, increasing concurrency from 280 to 400 sessions raised total output throughput from 12,730 to 16,518 tokens/s. Individual sessions slowed down, though. At P90, generation speed fell from about 218 to 200 tokens/s per user. <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373788652">280-session run</a> · <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373789201">400-session run</a></p>
+<p>On the same 20 GB300 GPUs, raising concurrency from 280 to 400 sessions increased throughput from 93,074 to 114,532 total tokens/s per GPU (1.23×), counting both input and output tokens. <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373788652">280-session run</a> · <a href="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/41103476412/job/124373789201">400-session run</a></p>
 <p>At 400 sessions, AgentX reported an overall prefix cache hit rate of 92.4%. For every 1,000 incoming prompt tokens, the prefill GPUs still had to process about 76. I wanted to run more sessions while keeping more of their history in the shared cache. <a href="https://inferencex.semianalysis.com/infx/inference/minimax-m31-flash">AgentX results</a></p>
 <p>What finally got my attention was where those histories lived. Each
 GPU has its own high-bandwidth memory (HBM). vLLM stores the saved
